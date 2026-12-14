@@ -1,0 +1,525 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>İmza Doğrulama PWA</title>
+  <link rel="manifest" href="manifest.json">
+  <style>
+    :root { --primary: #2c3e50; --success: #27ae60; --danger: #c0392b; }
+    body { font-family: sans-serif; margin: 0; padding: 0; background: #f4f4f4; display: flex; justify-content: center; align-items: center; min-height: 100vh; overflow-x: hidden; }
+    .app-container { width: 100%; max-width: 500px; background: white; min-height: 100vh; box-shadow: 0 0 10px rgba(0,0,0,0.1); position: relative; }
+    .stage { display: none; padding: 20px; flex-direction: column; align-items: center; }
+    .stage.active { display: flex; }
+    h2 { color: var(--primary); text-align: center; font-size: 1.2rem; }
+    .circle-frame { width: 300px; height: 300px; border-radius: 50%; border: 4px solid var(--primary); overflow: hidden; position: relative; background: #fff; touch-action: none; margin: 10px 0; }
+    canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+    input[type="range"] { width: 100%; margin: 10px 0; }
+    button { background: var(--primary); color: white; border: none; padding: 12px 20px; border-radius: 5px; cursor: pointer; font-weight: bold; margin: 5px; width: 100%; }
+    button:disabled { background: #bdc3c7; }
+    .btn-row { display: flex; width: 100%; gap: 10px; }
+    .warning-box { background: #f1c40f; color: #000; padding: 15px; border-radius: 5px; font-weight: bold; text-align: center; margin-bottom: 15px; }
+    .progress-container { width: 100%; background: #ecf0f1; border-radius: 5px; overflow: hidden; margin: 10px 0; height: 20px; }
+    .progress-bar { height: 100%; background: var(--primary); width: 0%; transition: width 0.2s; }
+    .result-card { border: 1px solid #ddd; padding: 10px; margin: 10px 0; border-radius: 5px; width: 100%; text-align: center; }
+    .verified { color: var(--success); font-weight: bold; font-size: 1.2rem; }
+    .not-verified { color: var(--danger); font-weight: bold; font-size: 1.2rem; }
+    .controls { width: 100%; margin-top: 10px; }
+    label { font-weight: bold; margin-top: 10px; display: block; }
+    select { width: 100%; padding: 10px; margin: 5px 0; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="app-container">
+    
+    <!-- AŞAMA 1: KONTROLÖR AYARLARI -->
+    <div id="stage1" class="stage active">
+      <h2>1. Aşama: Kontrolör Ayarları</h2>
+      <label>Dokunmatik İmza Sayısı:</label>
+      <select id="sigCount">
+        <option value="3">3 İmza</option>
+        <option value="5">5 İmza</option>
+        <option value="10">10 İmza</option>
+      </select>
+      <label>Minimum Örtüşme Eşiği (%):</label>
+      <input type="range" id="threshold" min="50" max="100" value="85">
+      <span id="thresholdVal">85%</span>
+      <button onclick="goToStage(2)">Devam Et (Evrak Yükle)</button>
+    </div>
+
+    <!-- AŞAMA 2: EVRAK İMZASI YÜKLEME VE TEMİZLEME -->
+    <div id="stage2" class="stage">
+      <h2>2. Aşama: Evrak İmzasını Yükleyin</h2>
+      <div class="circle-frame" id="cropFrame">
+        <canvas id="refCanvas"></canvas>
+      </div>
+      <div class="btn-row">
+        <button onclick="captureCamera()">Kamera ile Çek</button>
+        <button onclick="document.getElementById('fileInput').click()">Galeriden Yükle</button>
+        <input type="file" id="fileInput" accept="image/*" class="hidden" onchange="loadFile(event)">
+      </div>
+      
+      <div class="controls" id="editControls" style="display:none;">
+        <label>Siyah-Beyaz Eşik Değeri:</label>
+        <input type="range" id="bwThreshold" min="0" max="255" value="128" oninput="processRefImage()">
+        
+        <label>Silgi Boyutu:</label>
+        <input type="range" id="eraserSize" min="5" max="50" value="15">
+        
+        <div class="btn-row">
+          <button onclick="toggleEraser()" id="eraserBtn">Silgiyi Aç</button>
+          <button onclick="undoErase()">Geri Al</button>
+        </div>
+        <button onclick="finalizeReference()">İmzayı Onayla ve Devam Et</button>
+      </div>
+    </div>
+
+    <!-- AŞAMA 3: DOKUNMATİK İMZA ALMA -->
+    <div id="stage3" class="stage">
+      <div class="warning-box">
+        Sayın kontrolör, imzalı evrakı imza sahibinin göremeyeceği bir konumda tutunuz.
+      </div>
+      <h2 id="signProgress">İmza 1 / 3</h2>
+      <div class="circle-frame">
+        <canvas id="touchCanvas"></canvas>
+      </div>
+      <div class="btn-row">
+        <button onclick="clearTouchCanvas()">Temizle</button>
+        <button onclick="nextSignature()" id="nextBtn">Sonraki İmza</button>
+      </div>
+    </div>
+
+    <!-- AŞAMA 4: ANALİZ VE SONUÇLAR -->
+    <div id="stage4" class="stage">
+      <h2>4. Aşama: Analiz Ediliyor...</h2>
+      <div id="analysisUI" style="width:100%; text-align:center;">
+        <p id="statusText">Hazırlanıyor...</p>
+        <div class="progress-container">
+          <div class="progress-bar" id="progressBar"></div>
+        </div>
+        <p>İşlenen İmza: <span id="currentSig">0</span> | Ölçek: <span id="currentScale">0</span>% | Poz: <span id="currentPose">0</span></p>
+      </div>
+      <div id="resultsUI" class="hidden" style="width:100%;">
+        <h2 id="finalResult"></h2>
+        <div id="resultsList"></div>
+        <button onclick="location.reload()">Yeni Doğrulama Başlat</button>
+      </div>
+    </div>
+
+  </div>
+
+  <script>
+    // PWA Service Worker Kaydı
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js');
+    }
+
+    const MATRIX_SIZE = 80;
+    let config = { count: 3, threshold: 85 };
+    let originalImage = null;
+    let refMatrix = null;
+    let touchSignatures = [];
+    let currentSigIndex = 0;
+    let historyStack = [];
+    let isErasing = false;
+
+    // Yardımcı Fonksiyonlar
+    function goToStage(stageNum) {
+      document.querySelectorAll('.stage').forEach(s => s.classList.remove('active'));
+      document.getElementById(`stage${stageNum}`).classList.add('active');
+      
+      if (stageNum === 2) initRefCanvas();
+      if (stageNum === 3) initTouchCanvas();
+    }
+
+    // AŞAMA 1
+    document.getElementById('threshold').addEventListener('input', (e) => {
+      document.getElementById('thresholdVal').innerText = e.target.value + '%';
+    });
+
+    // AŞAMA 2: Referans İmza İşlemleri
+    const refCanvas = document.getElementById('refCanvas');
+    const refCtx = refCanvas.getContext('2d', { willReadFrequently: true });
+    let scale = 1, offsetX = 0, offsetY = 0, isDragging = false, startX, startY;
+
+    function initRefCanvas() {
+      refCanvas.width = 300; refCanvas.height = 300;
+      refCtx.clearRect(0,0,300,300);
+    }
+
+    async function captureCamera() {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+        const video = document.createElement('video');
+        video.srcObject = stream; video.play();
+        video.onloadedmetadata = () => {
+          const tempCanvas = document.createElement('canvas');
+          tempCanvas.width = video.videoWidth; tempCanvas.height = video.videoHeight;
+          tempCanvas.getContext('2d').drawImage(video, 0, 0);
+          stream.getTracks().forEach(t => t.stop());
+          originalImage = tempCanvas;
+          drawRefImage();
+          document.getElementById('editControls').style.display = 'block';
+        };
+      } catch(err) { alert("Kamera erişimi reddedildi veya desteklenmiyor."); }
+    }
+
+    function loadFile(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      const img = new Image();
+      img.onload = () => { originalImage = img; drawRefImage(); document.getElementById('editControls').style.display = 'block'; };
+      img.src = URL.createObjectURL(file);
+    }
+
+    function drawRefImage() {
+      if (!originalImage) return;
+      refCtx.clearRect(0,0,300,300);
+      refCtx.save();
+      refCtx.beginPath();
+      refCtx.arc(150, 150, 150, 0, Math.PI * 2);
+      refCtx.clip();
+      refCtx.translate(offsetX, offsetY);
+      refCtx.scale(scale, scale);
+      refCtx.drawImage(originalImage, 0, 0, 300, 300);
+      refCtx.restore();
+      processRefImage();
+    }
+
+    function processRefImage() {
+      if (!originalImage) return;
+      const imgData = refCtx.getImageData(0, 0, 300, 300);
+      const data = imgData.data;
+      const thresh = parseInt(document.getElementById('bwThreshold').value);
+      
+      for (let i = 0; i < data.length; i += 4) {
+        const gray = data[i] * 0.299 + data[i+1] * 0.587 + data[i+2] * 0.114;
+        const bw = gray < thresh ? 0 : 255;
+        data[i] = data[i+1] = data[i+2] = bw;
+      }
+      refCtx.putImageData(imgData, 0, 0);
+      
+      // Dairesel maske dışını beyaz yap
+      refCtx.save();
+      refCtx.globalCompositeOperation = 'destination-in';
+      refCtx.beginPath();
+      refCtx.arc(150, 150, 150, 0, Math.PI*2);
+      refCtx.fill();
+      refCtx.restore();
+    }
+
+    // Pan & Zoom (Dokunmatik)
+    refCanvas.addEventListener('pointerdown', (e) => {
+      if (isErasing) return eraseAt(e);
+      isDragging = true; startX = e.clientX - offsetX; startY = e.clientY - offsetY;
+      refCanvas.setPointerCapture(e.pointerId);
+    });
+    refCanvas.addEventListener('pointermove', (e) => {
+      if (isErasing) return eraseAt(e);
+      if (!isDragging) return;
+      offsetX = e.clientX - startX; offsetY = e.clientY - startY;
+      drawRefImage();
+    });
+    refCanvas.addEventListener('pointerup', () => isDragging = false);
+    refCanvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      scale += e.deltaY * -0.001;
+      scale = Math.min(Math.max(0.5, scale), 3);
+      drawRefImage();
+    });
+
+    // Silgi Araçları
+    function toggleEraser() {
+      isErasing = !isErasing;
+      document.getElementById('eraserBtn').innerText = isErasing ? "Silgiyi Kapat" : "Silgiyi Aç";
+      document.getElementById('eraserBtn').style.background = isErasing ? "var(--danger)" : "var(--primary)";
+    }
+
+    function eraseAt(e) {
+      const rect = refCanvas.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const size = parseInt(document.getElementById('eraserSize').value);
+      
+      // Geri alma için mevcut durumu kaydet (Maks 20 adım)
+      historyStack.push(refCtx.getImageData(0, 0, 300, 300));
+      if (historyStack.length > 20) historyStack.shift();
+
+      refCtx.save();
+      refCtx.globalCompositeOperation = 'source-atop';
+      refCtx.fillStyle = '#ffffff';
+      refCtx.beginPath();
+      refCtx.arc(x, y, size, 0, Math.PI * 2);
+      refCtx.fill();
+      refCtx.restore();
+    }
+
+    function undoErase() {
+      if (historyStack.length === 0) return;
+      const prev = historyStack.pop();
+      refCtx.putImageData(prev, 0, 0);
+    }
+
+    function finalizeReference() {
+      // Kırpma ve Matris oluşturma (80x80)
+      const tempCanvas = document.createElement('canvas');
+      tempCanvas.width = 300; tempCanvas.height = 300;
+      const tCtx = tempCanvas.getContext('2d');
+      tCtx.drawImage(refCanvas, 0, 0);
+      
+      const imgData = tCtx.getImageData(0, 0, 300, 300).data;
+      let minX=300, minY=300, maxX=0, maxY=0;
+      for(let y=0; y<300; y++) {
+        for(let x=0; x<300; x++) {
+          if(imgData[(y*300+x)*4] === 0) { // Siyah piksel
+            if(x<minX) minX=x; if(x>maxX) maxX=x;
+            if(y<minY) minY=y; if(y>maxY) maxY=y;
+          }
+        }
+      }
+      
+      const cropCanvas = document.createElement('canvas');
+      const w = maxX-minX || 1, h = maxY-minY || 1;
+      cropCanvas.width = w; cropCanvas.height = h;
+      cropCanvas.getContext('2d').drawImage(tempCanvas, minX, minY, w, h, 0, 0, w, h);
+      
+      const finalCanvas = document.createElement('canvas');
+      finalCanvas.width = MATRIX_SIZE; finalCanvas.height = MATRIX_SIZE;
+      const fCtx = finalCanvas.getContext('2d');
+      
+      // En-boy oranını koruyarak sığdır
+      const ratio = Math.min(MATRIX_SIZE/w, MATRIX_SIZE/h);
+      const nw = w*ratio, nh = h*ratio;
+      fCtx.fillStyle = '#ffffff';
+      fCtx.fillRect(0,0,MATRIX_SIZE,MATRIX_SIZE);
+      fCtx.drawImage(cropCanvas, (MATRIX_SIZE-nw)/2, (MATRIX_SIZE-nh)/2, nw, nh);
+      
+      // Hafif Gaussian Bulanıklaştırma (Titreme toleransı için)
+      fCtx.filter = 'blur(1px)';
+      fCtx.drawImage(finalCanvas, 0, 0);
+      fCtx.filter = 'none';
+
+      const fData = fCtx.getImageData(0,0,MATRIX_SIZE,MATRIX_SIZE).data;
+      refMatrix = new Uint8Array(MATRIX_SIZE * MATRIX_SIZE);
+      for(let i=0; i<MATRIX_SIZE*MATRIX_SIZE; i++) {
+        refMatrix[i] = fData[i*4] < 128 ? 1 : 0;
+      }
+      
+      config.count = parseInt(document.getElementById('sigCount').value);
+      config.threshold = parseInt(document.getElementById('threshold').value);
+      goToStage(3);
+    }
+
+    // AŞAMA 3: Dokunmatik İmza Alma
+    const touchCanvas = document.getElementById('touchCanvas');
+    const touchCtx = touchCanvas.getContext('2d');
+    let isDrawing = false;
+
+    function initTouchCanvas() {
+      touchCanvas.width = 300; touchCanvas.height = 300;
+      clearTouchCanvas();
+      updateSignProgress();
+      
+      // Kaydırmayı engelle
+      touchCanvas.style.touchAction = 'none';
+      document.body.style.overflow = 'hidden';
+    }
+
+    function updateSignProgress() {
+      document.getElementById('signProgress').innerText = `İmza ${currentSigIndex + 1} / ${config.count}`;
+      const nextBtn = document.getElementById('nextBtn');
+      if (currentSigIndex === config.count - 1) {
+        nextBtn.innerText = "Analize Geç";
+        nextBtn.onclick = startAnalysis;
+      } else {
+        nextBtn.innerText = "Sonraki İmza";
+        nextBtn.onclick = nextSignature;
+      }
+    }
+
+    function clearTouchCanvas() {
+      touchCtx.fillStyle = '#ffffff';
+      touchCtx.beginPath();
+      touchCtx.arc(150, 150, 150, 0, Math.PI*2);
+      touchCtx.fill();
+      touchCtx.lineWidth = 3;
+      touchCtx.strokeStyle = '#000000';
+      touchCtx.lineCap = 'round';
+      touchCtx.lineJoin = 'round';
+    }
+
+    touchCanvas.addEventListener('pointerdown', (e) => {
+      isDrawing = true;
+      touchCtx.beginPath();
+      touchCtx.moveTo(e.offsetX, e.offsetY);
+      touchCanvas.setPointerCapture(e.pointerId);
+    });
+    touchCanvas.addEventListener('pointermove', (e) => {
+      if (!isDrawing) return;
+      touchCtx.lineTo(e.offsetX, e.offsetY);
+      touchCtx.stroke();
+    });
+    touchCanvas.addEventListener('pointerup', () => isDrawing = false);
+    touchCanvas.addEventListener('pointerleave', () => isDrawing = false);
+
+    function nextSignature() {
+      saveCurrentSignature();
+      currentSigIndex++;
+      clearTouchCanvas();
+      updateSignProgress();
+    }
+
+    function saveCurrentSignature() {
+      const tempCanvas = document.createElement('canvas');
+      tempCanvas.width = 300; tempCanvas.height = 300;
+      const tCtx = tempCanvas.getContext('2d');
+      tCtx.drawImage(touchCanvas, 0, 0);
+      
+      const imgData = tCtx.getImageData(0, 0, 300, 300).data;
+      let minX=300, minY=300, maxX=0, maxY=0;
+      for(let y=0; y<300; y++) {
+        for(let x=0; x<300; x++) {
+          if(imgData[(y*300+x)*4] < 128) {
+            if(x<minX) minX=x; if(x>maxX) maxX=x;
+            if(y<minY) minY=y; if(y>maxY) maxY=y;
+          }
+        }
+      }
+      
+      if (minX === 300) { // Boş imza
+        const empty = new Uint8Array(MATRIX_SIZE * MATRIX_SIZE * 4);
+        for(let i=3; i<empty.length; i+=4) empty[i] = 255;
+        touchSignatures.push(empty);
+        return;
+      }
+
+      const cropCanvas = document.createElement('canvas');
+      const w = maxX-minX || 1, h = maxY-minY || 1;
+      cropCanvas.width = w; cropCanvas.height = h;
+      cropCanvas.getContext('2d').drawImage(tempCanvas, minX, minY, w, h, 0, 0, w, h);
+      
+      const finalCanvas = document.createElement('canvas');
+      finalCanvas.width = MATRIX_SIZE; finalCanvas.height = MATRIX_SIZE;
+      const fCtx = finalCanvas.getContext('2d');
+      const ratio = Math.min(MATRIX_SIZE/w, MATRIX_SIZE/h);
+      const nw = w*ratio, nh = h*ratio;
+      fCtx.fillStyle = '#ffffff';
+      fCtx.fillRect(0,0,MATRIX_SIZE,MATRIX_SIZE);
+      fCtx.drawImage(cropCanvas, (MATRIX_SIZE-nw)/2, (MATRIX_SIZE-nh)/2, nw, nh);
+      
+      const fData = fCtx.getImageData(0,0,MATRIX_SIZE,MATRIX_SIZE).data;
+      const binData = new Uint8Array(MATRIX_SIZE * MATRIX_SIZE * 4);
+      for(let i=0; i<MATRIX_SIZE*MATRIX_SIZE; i++) {
+        const val = fData[i*4] < 128 ? 0 : 255;
+        binData[i*4] = val; binData[i*4+1] = val; binData[i*4+2] = val; binData[i*4+3] = 255;
+      }
+      touchSignatures.push(binData);
+    }
+
+    // AŞAMA 4: Web Worker ile Analiz
+    function startAnalysis() {
+      saveCurrentSignature();
+      goToStage(4);
+      
+      const worker = new Worker('./worker.js');
+      
+      worker.onmessage = function(e) {
+        if (e.data.type === 'progress') {
+          const d = e.data;
+          const progressPct = ((d.signatureIndex - 1) / d.totalSignatures + (d.processedPoses / d.totalPosesPerSig) / d.totalSignatures) * 100;
+          document.getElementById('progressBar').style.width = `${progressPct}%`;
+          document.getElementById('currentSig').innerText = `${d.signatureIndex}/${d.totalSignatures}`;
+          document.getElementById('currentScale').innerText = d.scale;
+          document.getElementById('currentPose').innerText = d.processedPoses.toLocaleString();
+        } 
+        else if (e.data.type === 'done') {
+          showResults(e.data.results, e.data.verified);
+          worker.terminate();
+        }
+      };
+
+      worker.postMessage({
+        refMatrix: Array.from(refMatrix),
+        touchSignatures: touchSignatures.map(s => Array.from(s)),
+        size: MATRIX_SIZE,
+        threshold: config.threshold
+      });
+    }
+
+    function showResults(results, verified) {
+      document.getElementById('analysisUI').classList.add('hidden');
+      document.getElementById('resultsUI').classList.remove('hidden');
+      
+      const resEl = document.getElementById('finalResult');
+      if (verified) {
+        resEl.className = 'verified';
+        resEl.innerText = "İMZA SAHİBİ DOĞRULANDI.";
+      } else {
+        resEl.className = 'not-verified';
+        resEl.innerText = "İMZA SAHİBİ DOĞRULANMADI.";
+      }
+
+      const list = document.getElementById('resultsList');
+      list.innerHTML = '';
+
+      results.forEach((res, idx) => {
+        const card = document.createElement('div');
+        card.className = 'result-card';
+        card.innerHTML = `
+          <h3>İmza ${idx + 1}</h3>
+          <p>Maksimum Benzerlik: <strong>${res.maxScore.toFixed(2)}%</strong></p>
+          <p>En İyi Hizalama: Ölçek: %${res.bestScale}, Açı: ${res.bestAngle}°, X: ${res.bestX}px, Y: ${res.bestY}px</p>
+          <div class="circle-frame" style="width:150px; height:150px; margin:10px auto; border-width:2px;">
+            <canvas id="preview_${idx}" width="150" height="150"></canvas>
+          </div>
+        `;
+        list.appendChild(card);
+
+        // Önizleme Çizimi (Referans + En iyi pozisyondaki dokunmatik imza üst üste)
+        setTimeout(() => drawPreview(idx, res), 100);
+      });
+    }
+
+    function drawPreview(idx, params) {
+      const canvas = document.getElementById(`preview_${idx}`);
+      if(!canvas) return;
+      const ctx = canvas.getContext('2d');
+      
+      // Referansı çiz
+      const refImgData = ctx.createImageData(MATRIX_SIZE, MATRIX_SIZE);
+      for(let i=0; i<MATRIX_SIZE*MATRIX_SIZE; i++) {
+        const val = refMatrix[i] === 1 ? 0 : 255;
+        refImgData.data[i*4] = val; refImgData.data[i*4+1] = val; refImgData.data[i*4+2] = val; refImgData.data[i*4+3] = 255;
+      }
+      const tempC = document.createElement('canvas');
+      tempC.width = MATRIX_SIZE; tempC.height = MATRIX_SIZE;
+      tempC.getContext('2d').putImageData(refImgData, 0, 0);
+      
+      ctx.clearRect(0,0,150,150);
+      ctx.save();
+      ctx.beginPath(); ctx.arc(75,75,75,0,Math.PI*2); ctx.clip();
+      
+      // Referansı ortala
+      ctx.drawImage(tempC, 35, 35, 80, 80);
+      
+      // Dokunmatik imzayı parametrelere göre dönüştür ve çiz
+      const touchData = touchSignatures[idx];
+      const tImgData = new ImageData(new Uint8ClampedArray(touchData), MATRIX_SIZE, MATRIX_SIZE);
+      const tTempC = document.createElement('canvas');
+      tTempC.width = MATRIX_SIZE; tTempC.height = MATRIX_SIZE;
+      tTempC.getContext('2d').putImageData(tImgData, 0, 0);
+      
+      ctx.translate(75, 75);
+      ctx.rotate(params.bestAngle * Math.PI / 180);
+      ctx.scale(params.bestScale / 100, params.bestScale / 100);
+      ctx.translate(-40 + params.bestX, -40 + params.bestY);
+      
+      ctx.globalAlpha = 0.6;
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.drawImage(tTempC, 0, 0, 80, 80);
+      ctx.restore();
+    }
+  </script>
+</body>
+</html>
